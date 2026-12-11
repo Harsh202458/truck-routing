@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
+from django.conf import settings
 from django.core.cache import cache
 
 from common.errors import UpstreamError
@@ -38,6 +39,9 @@ logger = logging.getLogger(__name__)
 
 SERVICE = "Open-Meteo"
 URL = "https://api.open-meteo.com/v1/forecast"
+# With an API key (Open-Meteo's paid "customer" plans) the quota belongs to the key instead of the
+# server's IP address, which on shared hosting is used up by other tenants.
+CUSTOMER_URL = "https://customer-api.open-meteo.com/v1/forecast"
 GRID_STEPS_DEG = (0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5)
 CELL_BUDGET = 250
 CHUNK = 100
@@ -182,7 +186,11 @@ def _fetch_chunk(
         "start_date": min(days).isoformat(),
         "end_date": max(days).isoformat(),
     }
-    body = get_json(URL, params, service=SERVICE, passthrough_statuses=frozenset({400}))
+    url = URL
+    if settings.OPEN_METEO_API_KEY:
+        url = CUSTOMER_URL
+        params["apikey"] = settings.OPEN_METEO_API_KEY
+    body = get_json(url, params, service=SERVICE, passthrough_statuses=frozenset({400}))
     if isinstance(body, dict) and "__status__" in body:
         raise UpstreamError(
             f"Weather forecast unavailable: {body.get('reason', 'request rejected')}", service=SERVICE

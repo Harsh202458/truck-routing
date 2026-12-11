@@ -162,6 +162,7 @@ Then edit `.env`:
 | Variable | Purpose |
 |---|---|
 | `TOMTOM_API_KEY` | TomTom key (server-side only; never sent to the browser) |
+| `OPEN_METEO_API_KEY` | *Optional.* Open-Meteo customer key. Without it the free API is used, whose quota is counted per server IP address |
 | `DJANGO_SECRET_KEY` | Any long random string |
 | `DJANGO_DEBUG` | `1` for local development, `0` in production |
 | `DJANGO_ALLOWED_HOSTS` | Comma-separated host names (Render's host name is added automatically) |
@@ -262,6 +263,7 @@ docs/LOOM_SCRIPT.md  walkthrough script
 ## Assumptions and limitations
 
 - **Gross weight for routing.** TomTom needs the gross vehicle weight, so the request adds an assumed 35,000 lb tractor-trailer tare to the entered load. The risk rules use the entered **load**, as the brief specifies.
+- **Shared-IP weather quota.** Open-Meteo's free tier limits requests per IP address. On shared hosting such as Render's free plan, other apps on the same outbound IPs can use up that quota, and the app then answers with a clear "Open-Meteo quota reached" message. Setting `OPEN_METEO_API_KEY` moves the quota to the key.
 - **Forecast resolution.** Long trips use a coarser weather grid (see [Weather data](#weather-data)) to stay inside Open-Meteo's free quota. A paid Open-Meteo key would allow 0.1° everywhere.
 - **Cold-start time.** A first plan for a long trip takes about 6–8 s, mostly TomTom calculating truck alternatives over 1,000+ miles. Repeats are cached for 10 minutes.
 - **Short trips.** These may have fewer than 3 genuinely different routes. The app then shows what exists and says so instead of inventing near-duplicates.

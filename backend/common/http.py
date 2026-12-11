@@ -61,6 +61,13 @@ def get_json(
             return {"__status__": resp.status_code, **(body if isinstance(body, dict) else {})}
         if resp.status_code in RETRY_STATUSES:
             if resp.status_code == 429:
+                reason = _reason(resp)
+                logger.warning(
+                    "%s rate limit (attempt %d): %s", service, attempt + 1, reason or "no reason given"
+                )
+                if reason and _is_quota(reason):
+                    # Hourly/daily quota: retrying in seconds cannot help, so fail fast and say why.
+                    raise UpstreamRateLimited(f"{service} quota reached: {reason}", service=service)
                 last_exc = UpstreamRateLimited(
                     f"{service} is rate-limiting requests; please try again in a minute", service=service
                 )
@@ -77,6 +84,19 @@ def get_json(
 
     assert last_exc is not None
     raise last_exc
+
+
+def _reason(resp: httpx.Response) -> str | None:
+    """Provider's explanation for a rejection, e.g. Open-Meteo's ``{"reason": "Daily API request
+    limit exceeded..."}``; ``None`` when the body has none."""
+    body = _safe_json(resp)
+    reason = body.get("reason") if isinstance(body, dict) else None
+    return str(reason)[:200] if reason else None
+
+
+def _is_quota(reason: str) -> bool:
+    lowered = reason.lower()
+    return "hourly" in lowered or "daily" in lowered or "monthly" in lowered
 
 
 def _safe_json(resp: httpx.Response) -> Any:

@@ -35,6 +35,8 @@ if render_host:
     ALLOWED_HOSTS.append(render_host)
 
 TOMTOM_API_KEY = os.environ.get("TOMTOM_API_KEY", "")
+# Optional: Open-Meteo customer key. Without it the free API is used (quota per server IP).
+OPEN_METEO_API_KEY = os.environ.get("OPEN_METEO_API_KEY", "")
 
 INSTALLED_APPS = [
     "django.contrib.contenttypes",

@@ -108,3 +108,20 @@ def test_fetch_forecast_rejected_request(monkeypatch):
     monkeypatch.setattr(om, "get_json", lambda *a, **k: {"__status__": 400, "reason": "out of range"})
     with pytest.raises(UpstreamError, match="out of range"):
         om.fetch_forecast([(30.0, -97.0)], T0, T0 + timedelta(hours=3))
+
+
+def test_uses_customer_endpoint_when_api_key_set(monkeypatch, settings):
+    seen = {}
+
+    def fake(url, params, **kw):
+        seen["url"], seen["params"] = url, params
+        return [location_payload()]
+
+    monkeypatch.setattr(om, "get_json", fake)
+    settings.OPEN_METEO_API_KEY = "k-123"
+    om._fetch_chunk([(40.0, -100.0)], [T0.date()])
+    assert seen["url"] == om.CUSTOMER_URL and seen["params"]["apikey"] == "k-123"
+
+    settings.OPEN_METEO_API_KEY = ""
+    om._fetch_chunk([(40.0, -100.0)], [T0.date()])
+    assert seen["url"] == om.URL and "apikey" not in seen["params"]
