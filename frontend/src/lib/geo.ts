@@ -49,8 +49,9 @@ export function pointAtMile(line: LonLat[], cum: number[], d: number): LonLat {
 export function sliceLine(line: LonLat[], cum: number[], from: number, to: number): LonLat[] {
   if (to <= from) return []
   const out: LonLat[] = [pointAtMile(line, cum, from)]
-  for (let i = 0; i < line.length; i++) {
-    if (cum[i]! > from && cum[i]! < to) out.push(line[i]!)
+  // Binary search to the first vertex past ``from``, then walk only the vertices inside.
+  for (let i = segmentIndex(cum, from) + 1; i < line.length && cum[i]! < to; i++) {
+    if (cum[i]! > from) out.push(line[i]!)
   }
   out.push(pointAtMile(line, cum, to))
   return out
@@ -71,13 +72,19 @@ export function riskSegments(line: LonLat[], checkpoints: Checkpoint[], routeMil
   const cum = cumulativeMiles(line)
   const scale = cum[cum.length - 1]! / (routeMiles || 1)
   const out: RiskSegment[] = []
+  // Neighbouring checkpoints with the same level share one line, so a long calm route is a
+  // handful of features rather than one per checkpoint.
+  let start = 0
   checkpoints.forEach((cp, i) => {
-    const prev = checkpoints[i - 1]
     const next = checkpoints[i + 1]
-    const from = prev ? (prev.mile + cp.mile) / 2 : 0
+    if (next && next.level === cp.level) return
+    const first = checkpoints[start]!
+    const prev = checkpoints[start - 1]
+    const from = prev ? (prev.mile + first.mile) / 2 : 0
     const to = next ? (cp.mile + next.mile) / 2 : routeMiles
     const coords = sliceLine(line, cum, from * scale, to * scale)
     if (coords.length >= 2) out.push({ level: cp.level, coordinates: coords })
+    start = i + 1
   })
   return out
 }

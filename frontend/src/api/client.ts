@@ -5,25 +5,11 @@ import type {
   SuppliedWeatherChunk,
   TripPlan,
   TripPlanRequest,
-  WeatherRequest,
 } from './types'
+import { ApiError } from './errors'
 import { fetchRequestedWeather } from './weather'
 
-export class ApiError extends Error {
-  readonly status: number
-  readonly service?: string
-  readonly code?: string
-  readonly weatherRequest?: WeatherRequest
-
-  constructor(message: string, status: number, service?: string, body?: ApiErrorBody) {
-    super(message)
-    this.name = 'ApiError'
-    this.status = status
-    this.service = service
-    this.code = body?.code
-    this.weatherRequest = body?.weather_request
-  }
-}
+export { ApiError }
 
 async function request<T>(path: string, init: RequestInit & { signal?: AbortSignal } = {}): Promise<T> {
   let response: Response

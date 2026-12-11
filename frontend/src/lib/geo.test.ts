@@ -64,6 +64,17 @@ describe('geo', () => {
     expect(segs[1]!.coordinates[0]![1]).toBeCloseTo(30.5, 6) // halfway between checkpoints 0 and 1
   })
 
+  it('merges neighbouring checkpoints of the same level into one line', () => {
+    const total = 2 * MILES_PER_DEG
+    const step = total / 4
+    const cps = [0, 1, 2, 3, 4].map((k) => cp(k * step, k === 3 ? 2 : 0, '2030-01-01T00:00:00Z'))
+    const segs = riskSegments(LINE, cps, total)
+    expect(segs.map((s) => s.level)).toEqual([0, 2, 0])
+    const covered = segs.reduce((sum, s) => sum + cumulativeMiles(s.coordinates).at(-1)!, 0)
+    expect(covered).toBeCloseTo(total, 6)
+    expect(segs[1]!.coordinates[0]![1]).toBeCloseTo(31.25, 6) // half-way between checkpoints 2 and 3
+  })
+
   it('interpolates the truck position between checkpoint ETAs', () => {
     const t0 = Date.parse('2030-01-01T00:00:00Z')
     const total = 2 * MILES_PER_DEG

@@ -10,8 +10,14 @@ from common.errors import TripError
 from risk.classify import assess
 from risk.levels import RiskLevel
 from risk.recommend import Recommendation, RouteSummary, ScoredSegment, recommend, summarize
-from risk.sampling import METERS_PER_MILE, Checkpoint, LatLon, haversine_m, sample_checkpoints
-from routing.geometry import simplify
+from risk.sampling import (
+    METERS_PER_MILE,
+    Checkpoint,
+    LatLon,
+    cumulative_distances_m,
+    haversine_m,
+    sample_checkpoints,
+)
 from routing.tomtom import Place, RouteOption, geocode, route_options
 from weather.corridor import corridor_cells
 from weather.open_meteo import Forecast, Supplied, fetch_forecast
@@ -57,6 +63,7 @@ def plan_trip(req: TripRequest) -> dict:
     if routes[0].distance_m > MAX_TRIP_MILES * METERS_PER_MILE:
         raise TripError(f"Trips are limited to {MAX_TRIP_MILES:,} miles.")
 
+    cumulative = [cumulative_distances_m(r.points) for r in routes]  # measured once per route
     checkpoints = {
         (ri, interval): sample_checkpoints(
             r.points,
@@ -64,6 +71,7 @@ def plan_trip(req: TripRequest) -> dict:
             total_duration_s=r.duration_s,
             time_profile=r.time_profile,
             total_length_m=r.distance_m,
+            cumulative_m=cumulative[ri],
         )
         for ri, r in enumerate(routes)
         for interval in INTERVALS_MILES
@@ -180,7 +188,7 @@ def _route_json(rid: str, r: RouteOption, departure: datetime, by_interval: dict
         "duration_s": round(r.duration_s),
         "traffic_delay_s": round(r.traffic_delay_s),
         "arrival": (departure + timedelta(seconds=r.duration_s)).isoformat(),
-        "geometry": [[round(lon, 5), round(lat, 5)] for lat, lon in simplify(r.points)],
+        "geometry": [[round(lon, 5), round(lat, 5)] for lat, lon in r.display_points()],
         "intervals": by_interval,
     }
 

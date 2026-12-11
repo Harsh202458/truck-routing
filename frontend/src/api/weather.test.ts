@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fetchHeatmap } from './client'
-import { compactLocation } from './weather'
+import { clearWeatherCache, compactLocation } from './weather'
 
 const VARS = ['wind_speed_10m', 'wind_gusts_10m', 'rain', 'snowfall']
 const location = {
@@ -17,7 +17,11 @@ const location = {
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  clearWeatherCache()
+})
 
 describe('browser weather fallback', () => {
   it('trims an Open-Meteo location to units, first hour and the requested series', () => {
@@ -55,18 +59,73 @@ describe('browser weather fallback', () => {
     expect(retried.weather[0].locations[0].start).toBe('2030-01-01T00:00')
   })
 
+  it('reuses forecasts it already fetched (re-planning the same trip)', async () => {
+    const weatherRequest = {
+      url: 'https://api.open-meteo.com/v1/forecast',
+      params: { hourly: VARS.join(',') },
+      chunks: [{ latitude: '40.0000', longitude: '-100.0000', start_date: '2030-01-01', end_date: '2030-01-01' }],
+    }
+    let meteoCalls = 0
+    let apiCalls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        if (String(url).startsWith('https://api.open-meteo.com')) {
+          meteoCalls++
+          return json(200, location)
+        }
+        apiCalls++
+        return apiCalls % 2 === 1
+          ? json(202, { error: 'x', code: 'weather_needed', weather_request: weatherRequest })
+          : json(200, { ok: true })
+      }),
+    )
+    await fetchHeatmap({ routes: [], departure: 'd', load_lbs: 1 })
+    await fetchHeatmap({ routes: [], departure: 'd', load_lbs: 2 })
+    expect(apiCalls).toBe(4)
+    expect(meteoCalls).toBe(1)
+  })
+
+  it('waits and retries once when Open-Meteo reports its per-minute limit', async () => {
+    vi.useFakeTimers()
+    const weatherRequest = {
+      url: 'https://api.open-meteo.com/v1/forecast',
+      params: { hourly: VARS.join(',') },
+      chunks: [{ latitude: '41.0000', longitude: '-100.0000', start_date: '2030-01-01', end_date: '2030-01-01' }],
+    }
+    let meteoCalls = 0
+    let apiCalls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        if (String(url).startsWith('https://api.open-meteo.com')) {
+          meteoCalls++
+          return meteoCalls === 1 ? json(429, { reason: 'Minutely API request limit exceeded.' }) : json(200, location)
+        }
+        apiCalls++
+        return apiCalls === 1
+          ? json(202, { error: 'x', code: 'weather_needed', weather_request: weatherRequest })
+          : json(200, { ok: true })
+      }),
+    )
+    const pending = fetchHeatmap({ routes: [], departure: 'd', load_lbs: 1 })
+    await vi.advanceTimersByTimeAsync(15_000)
+    await expect(pending).resolves.toEqual({ ok: true })
+    expect(meteoCalls).toBe(2)
+  })
+
   it('reports an Open-Meteo refusal in the browser clearly', async () => {
     const weatherRequest = { url: 'https://api.open-meteo.com/v1/forecast', params: { hourly: 'rain' }, chunks: [{ latitude: '1', longitude: '2', start_date: 'a', end_date: 'b' }] }
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL) =>
         String(url).startsWith('https://api.open-meteo.com')
-          ? json(429, { reason: 'Minutely API request limit exceeded.' })
+          ? json(429, { reason: 'Daily API request limit exceeded.' })
           : json(202, { error: 'x', code: 'weather_needed', weather_request: weatherRequest }),
       ),
     )
     await expect(fetchHeatmap({ routes: [], departure: 'd', load_lbs: 1 })).rejects.toThrow(
-      'The weather service is busy (Minutely API request limit exceeded.)',
+      'The weather service is busy (Daily API request limit exceeded.)',
     )
   })
 })

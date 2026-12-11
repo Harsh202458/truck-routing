@@ -14,11 +14,13 @@ interface Props {
   onHour: (h: number) => void
   show: boolean
   onShow: (v: boolean) => void
+  /** Where the selected route's truck is at the slider hour, e.g. "Truck at mile 412". */
+  truckText: string | null
 }
 
 const PLAY_STEP_MS = 450
 
-function ForecastControlsImpl({ heatmap, loading, error, onRetry, metric, onMetric, hour, onHour, show, onShow }: Props) {
+function ForecastControlsImpl({ heatmap, loading, error, onRetry, metric, onMetric, hour, onHour, show, onShow, truckText }: Props) {
   const [playing, setPlaying] = useState(false)
   const maxHour = (heatmap?.hours.length ?? 49) - 1
 
@@ -92,8 +94,15 @@ function ForecastControlsImpl({ heatmap, loading, error, onRetry, metric, onMetr
             <strong>+{hour} h</strong>
             <span>{time ? formatDayTime(time) : ''}</span>
           </div>
-          <div className="forecast-peak" title="Highest value anywhere in the corridor at this hour">
-            Corridor peak: <strong>{METRICS[metric].format(peaks[hour] ?? 0)}</strong>
+          <div className="forecast-peak">
+            {truckText && (
+              <span className="truck-status">
+                <span className="truck-dot" aria-hidden="true" /> {truckText}
+              </span>
+            )}
+            <span title="Highest value anywhere in the corridor at this hour">
+              Corridor peak: <strong>{METRICS[metric].format(peaks[hour] ?? 0)}</strong>
+            </span>
           </div>
         </div>
       )}

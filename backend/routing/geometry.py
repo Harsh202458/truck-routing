@@ -21,12 +21,32 @@ def _project(p: LatLon, lat0: float) -> tuple[float, float]:
 
 
 def simplify(points: Sequence[LatLon], tolerance_m: float = 40.0) -> list[LatLon]:
-    """Douglas–Peucker simplification (iterative, so long routes cannot hit the recursion limit)."""
+    """Douglas–Peucker simplification (iterative, so long routes cannot hit the recursion limit).
+
+    TomTom polylines have a point every few metres, so a linear radial pass first drops points
+    closer than half the tolerance to the last kept one; Douglas–Peucker then runs on far fewer
+    points. Every dropped point stays within ``tolerance_m`` of the result.
+    """
+    if len(points) <= 2:
+        return list(points)
+    lat0 = sum(p[0] for p in points) / len(points)
+    radial = tolerance_m / 2
+    radial_sq = radial * radial
+    kept_pts = [points[0]]
+    xy = [_project(points[0], lat0)]
+    for p in points[1:-1]:
+        x, y = _project(p, lat0)
+        lx, ly = xy[-1]
+        if (x - lx) ** 2 + (y - ly) ** 2 >= radial_sq:
+            kept_pts.append(p)
+            xy.append((x, y))
+    kept_pts.append(points[-1])
+    xy.append(_project(points[-1], lat0))
+    points = kept_pts
     n = len(points)
     if n <= 2:
         return list(points)
-    lat0 = sum(p[0] for p in points) / n
-    xy = [_project(p, lat0) for p in points]
+    tolerance_m -= radial  # the radial pass may already have moved the line by up to ``radial``
     keep = [False] * n
     keep[0] = keep[-1] = True
     stack = [(0, n - 1)]
@@ -36,16 +56,19 @@ def simplify(points: Sequence[LatLon], tolerance_m: float = 40.0) -> list[LatLon
         dx, dy = x2 - x1, y2 - y1
         seg_len_sq = dx * dx + dy * dy
         max_dist, index = -1.0, -1
+        # Squared distances: same ordering, no square root in the hot loop.
         for i in range(start + 1, end):
             px, py = xy[i]
             if seg_len_sq == 0:
-                dist = math.hypot(px - x1, py - y1)
+                ex, ey = px - x1, py - y1
             else:
-                t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / seg_len_sq))
-                dist = math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+                t = ((px - x1) * dx + (py - y1) * dy) / seg_len_sq
+                t = 0.0 if t < 0.0 else 1.0 if t > 1.0 else t
+                ex, ey = px - (x1 + t * dx), py - (y1 + t * dy)
+            dist = ex * ex + ey * ey
             if dist > max_dist:
                 max_dist, index = dist, i
-        if max_dist > tolerance_m:
+        if max_dist > tolerance_m * tolerance_m:
             keep[index] = True
             stack.append((start, index))
             stack.append((index, end))

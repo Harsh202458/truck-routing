@@ -70,6 +70,7 @@ def sample_checkpoints(
     total_duration_s: float,
     time_profile: Sequence[tuple[float, float]] | None = None,
     total_length_m: float | None = None,
+    cumulative_m: Sequence[float] | None = None,
 ) -> list[Checkpoint]:
     """Return checkpoints every ``interval_miles`` along ``points`` (origin and destination included).
 
@@ -79,13 +80,16 @@ def sample_checkpoints(
     ``total_length_m`` is the routing provider's official route length. When given, distances
     measured along the polyline are scaled to it so mile markers, segment miles and the route's
     reported distance agree exactly (the raw polyline length differs by a fraction of a percent).
+
+    ``cumulative_m`` may pass ``cumulative_distances_m(points)`` when sampling one route at several
+    intervals, so the distances along a long polyline are measured once.
     """
     if interval_miles <= 0:
         raise ValueError("interval_miles must be positive")
     if len(points) < 2:
         raise ValueError("a route needs at least two points")
 
-    cum = cumulative_distances_m(points)
+    cum = list(cumulative_m) if cumulative_m is not None else cumulative_distances_m(points)
     if cum[-1] <= 0:
         raise ValueError("route has zero length")
     if total_length_m is not None and total_length_m > 0:

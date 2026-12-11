@@ -32,39 +32,55 @@ function CheckpointTableImpl({ checkpoints, selected, onSelect }: Props) {
         </thead>
         <tbody ref={bodyRef}>
           {checkpoints.map((cp, i) => (
-            <tr
-              key={cp.index}
-              data-row={i}
-              className={i === selected ? 'selected' : undefined}
-              onClick={() => onSelect(i)}
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  onSelect(i)
-                }
-              }}
-              aria-selected={i === selected}
-            >
-              <td>{Math.round(cp.mile)}</td>
-              <td>{formatDayTime(cp.eta)}</td>
-              <td>
-                {cp.wind_mph.toFixed(0)} <span className="muted">({cp.gust_mph.toFixed(0)})</span>
-              </td>
-              <td>{cp.rain_in_hr.toFixed(2)}</td>
-              <td>{cp.snow_in_hr.toFixed(2)}</td>
-              <td>
-                <span className="risk-chip" data-level={cp.level} title={cp.reason}>
-                  {riskLabel(cp.level)}
-                  {cp.load_adjusted && <span aria-label="raised by load weight"> ⚖</span>}
-                </span>
-              </td>
-            </tr>
+            <Row key={cp.index} cp={cp} i={i} selected={i === selected} onSelect={onSelect} />
           ))}
         </tbody>
       </table>
     </div>
   )
 }
+
+// Rows are memoised: picking a checkpoint re-renders two rows, not the whole table.
+const Row = memo(function Row({
+  cp,
+  i,
+  selected,
+  onSelect,
+}: {
+  cp: Checkpoint
+  i: number
+  selected: boolean
+  onSelect: (index: number) => void
+}) {
+  return (
+    <tr
+      data-row={i}
+      className={selected ? 'selected' : undefined}
+      onClick={() => onSelect(i)}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onSelect(i)
+        }
+      }}
+      aria-selected={selected}
+    >
+      <td>{Math.round(cp.mile)}</td>
+      <td>{formatDayTime(cp.eta)}</td>
+      <td>
+        {cp.wind_mph.toFixed(0)} <span className="muted">({cp.gust_mph.toFixed(0)})</span>
+      </td>
+      <td>{cp.rain_in_hr.toFixed(2)}</td>
+      <td>{cp.snow_in_hr.toFixed(2)}</td>
+      <td>
+        <span className="risk-chip" data-level={cp.level} title={cp.reason}>
+          {riskLabel(cp.level)}
+          {cp.load_adjusted && <span aria-label="raised by load weight"> ⚖</span>}
+        </span>
+      </td>
+    </tr>
+  )
+})
 
 export const CheckpointTable = memo(CheckpointTableImpl)

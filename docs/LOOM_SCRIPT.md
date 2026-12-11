@@ -70,6 +70,7 @@ Times are cumulative. Each block has **what to show** and **what to say**. The w
 3. Click a row (a Moderate or higher one if any). The map flies to it and a popup pins open. Read the popup: ETA, wind and gusts, rain, snow and the reason.
 4. Hover a few checkpoints on the map to show the tooltip.
 5. Point at the coloured stretches of the selected route.
+6. Hover the **Wind and risk along Route X** chart in the sidebar: the readout above it follows the cursor. Click a peak to jump to that checkpoint.
 
 **Say:**
 > "Checkpoints are placed every 10, 25 or 50 miles along the actual road. All three are calculated in one request, so switching is instant. Each ETA comes from TomTom's own travel-time profile along the route, so slow city miles and fast interstate miles are reflected. I don't assume an average speed.

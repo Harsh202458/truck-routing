@@ -1,13 +1,15 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
+import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { fetchHeatmap, planTrip } from './api/client'
 import type { IntervalKey, TripPlan, TripPlanRequest } from './api/types'
 import { CheckpointTable } from './components/CheckpointTable'
 import { ForecastControls } from './components/ForecastControls'
 import { Legend } from './components/Legend'
+import { RiskProfile } from './components/RiskProfile'
 import { RouteCards } from './components/RouteCards'
 import { TripForm } from './components/TripForm'
-import { formatDateTime, formatLbs } from './lib/format'
+import { TripSummary } from './components/TripSummary'
+import { truckPositionAt } from './lib/geo'
 import { type HeatMetric, buildCellFeatures } from './lib/heatmap'
 
 // MapLibre is most of the bundle: load it in parallel so the form is usable immediately.
@@ -46,6 +48,7 @@ export default function App() {
   const [metric, setMetric] = useState<HeatMetric>('risk')
   const [hour, setHour] = useState(0)
   const [showHeatmap, setShowHeatmap] = useState(true)
+  const [editing, setEditing] = useState(true)
 
   const planMutation = useMutation({
     mutationFn: planTrip,
@@ -57,6 +60,7 @@ export default function App() {
       setSelectedRouteId(data.recommendation[key].route_id)
       setSelectedCheckpoint(null)
       setHour(0)
+      setEditing(false)
     },
   })
   const stage = usePendingStage(planMutation.isPending)
@@ -91,20 +95,62 @@ export default function App() {
     setIntervalKey(key)
     setSelectedCheckpoint(null)
   }
+  const editTrip = useCallback(() => setEditing(true), [])
 
   const selected = plan?.routes.find((r) => r.id === selectedRouteId) ?? null
   const rec = plan?.recommendation[intervalKey]
-  const checkpoints = selected?.intervals[intervalKey].checkpoints ?? []
+  const checkpoints = useMemo(() => selected?.intervals[intervalKey].checkpoints ?? [], [selected, intervalKey])
+
+  // Where the selected route's truck is at the slider hour (10-mile checkpoints give the finest ETAs).
+  const sliderTime = heatmap?.hours[hour]
+  const truck = useMemo(() => {
+    if (!selected || !sliderTime) return null
+    const cps = selected.intervals['10'].checkpoints
+    return truckPositionAt(selected.geometry, cps, selected.distance_miles, new Date(sliderTime))
+  }, [selected, sliderTime])
+  const truckText = !truck || !selected
+    ? null
+    : truck.status === 'before'
+      ? `Route ${selected.id}: not departed yet`
+      : truck.status === 'arrived'
+        ? `Route ${selected.id}: arrived`
+        : `Route ${selected.id}: truck at mile ${Math.round(truck.mile)}`
+  const showForm = !plan || editing
+
+  // The table and chart (100+ rows at 10 mi) render in a deferred pass: the clicked card, the
+  // toggle and the map respond at once, and the long list follows without blocking input.
+  const view = useMemo(() => ({ route: selected, checkpoints }), [selected, checkpoints])
+  const listView = useDeferredValue(view)
+  const listStale = listView !== view
 
   return (
     <div className="app">
       <aside className="sidebar">
         <header className="app-header">
-          <h1>Weather-Aware Truck Routing</h1>
+          <h1>
+            <span className="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16">
+                <path
+                  fill="#fff"
+                  d="M3 6h11v9H3zM14 9h4l3 3.5V15h-7zM6.5 19a1.8 1.8 0 1 1 0-3.6 1.8 1.8 0 0 1 0 3.6zm11 0a1.8 1.8 0 1 1 0-3.6 1.8 1.8 0 0 1 0 3.6z"
+                />
+              </svg>
+            </span>
+            Weather-Aware Truck Routing
+          </h1>
           <p>Compare three truck routes by weather risk, load weight and drive time.</p>
         </header>
 
-        <TripForm pending={planMutation.isPending} onSubmit={submit} />
+        {/* Kept mounted while folded so the typed trip is still there when editing. */}
+        <div hidden={!showForm}>
+          <TripForm pending={planMutation.isPending} onSubmit={submit} />
+          {plan && (
+            <button type="button" className="link cancel-edit" onClick={() => setEditing(false)}>
+              Back to results
+            </button>
+          )}
+        </div>
+        {plan && !showForm && <TripSummary plan={plan} onEdit={editTrip} />}
 
         {planMutation.isError && (
           <div className="banner banner-error" role="alert">
@@ -128,19 +174,8 @@ export default function App() {
           </div>
         )}
 
-        {plan && rec && !planMutation.isPending && (
+        {plan && rec && !planMutation.isPending && !showForm && (
           <div className="results">
-            <section className="trip-summary">
-              <div className="trip-ends">
-                <span>{plan.origin.label}</span>
-                <span className="arrow" aria-hidden="true">→</span>
-                <span>{plan.destination.label}</span>
-              </div>
-              <div className="muted">
-                Departs {formatDateTime(plan.departure)} · {formatLbs(plan.load_lbs)} load
-              </div>
-            </section>
-
             <div className="interval-row">
               <span id="interval-label">Weather checkpoint every</span>
               <div className="segmented" role="group" aria-labelledby="interval-label">
@@ -175,17 +210,27 @@ export default function App() {
 
             <RouteCards plan={plan} interval={intervalKey} selectedRouteId={selectedRouteId} onSelect={selectRoute} />
 
-            {selected && (
-              <section className="checkpoints">
-                <h2>
-                  Route {selected.id} checkpoints <span className="muted">({checkpoints.length})</span>
-                </h2>
-                <CheckpointTable
-                  checkpoints={checkpoints}
-                  selected={selectedCheckpoint}
+            {listView.route && (
+              <div className={listStale ? 'list-stale' : undefined}>
+                <RiskProfile
+                  routeId={listView.route.id}
+                  checkpoints={listView.checkpoints}
+                  distanceMiles={listView.route.distance_miles}
+                  selected={listStale ? null : selectedCheckpoint}
                   onSelect={setSelectedCheckpoint}
                 />
-              </section>
+                <section className="checkpoints">
+                  <h2>
+                    Route {listView.route.id} checkpoints{' '}
+                    <span className="muted">({listView.checkpoints.length})</span>
+                  </h2>
+                  <CheckpointTable
+                    checkpoints={listView.checkpoints}
+                    selected={listStale ? null : selectedCheckpoint}
+                    onSelect={setSelectedCheckpoint}
+                  />
+                </section>
+              </div>
             )}
 
             {plan.notes.length > 0 && (
@@ -204,24 +249,33 @@ export default function App() {
       </aside>
 
       <main className="map-area">
-        <Suspense fallback={<div className="map-loading">Loading map…</div>}>
-          <MapView
-          plan={plan}
-          interval={intervalKey}
-          selectedRouteId={selectedRouteId}
-          selectedCheckpoint={selectedCheckpoint}
-          onSelectRoute={selectRoute}
-          onSelectCheckpoint={setSelectedCheckpoint}
-          heatmap={heatmap}
-          heatFeatures={heatFeatures}
-          metric={metric}
-          hour={hour}
-          showHeatmap={showHeatmap}
-          />
-        </Suspense>
-        <Legend metric={metric} showHeatmap={showHeatmap && heatmap != null} />
-        {plan ? (
-          <ForecastControls
+        <div className="map-canvas">
+          <Suspense fallback={<div className="map-loading">Loading map…</div>}>
+            <MapView
+              plan={plan}
+              interval={intervalKey}
+              selectedRouteId={selectedRouteId}
+              selectedCheckpoint={selectedCheckpoint}
+              onSelectRoute={selectRoute}
+              onSelectCheckpoint={setSelectedCheckpoint}
+              heatmap={heatmap}
+              heatFeatures={heatFeatures}
+              metric={metric}
+              hour={hour}
+              showHeatmap={showHeatmap}
+              truck={truck}
+            />
+          </Suspense>
+          {!plan && !planMutation.isPending && (
+            <div className="map-empty">
+              <strong>Plan a trip to compare routes</strong>
+              <span>Routes, checkpoints, risk and a 48-hour weather heatmap will appear here.</span>
+            </div>
+          )}
+        </div>
+        {plan && (
+          <div className="map-dock">
+            <ForecastControls
             heatmap={heatmap}
             loading={heatQuery.isFetching}
             error={heatQuery.isError ? heatQuery.error.message : null}
@@ -232,14 +286,10 @@ export default function App() {
             onHour={setHour}
             show={showHeatmap}
             onShow={setShowHeatmap}
-          />
-        ) : (
-          !planMutation.isPending && (
-            <div className="map-empty">
-              <strong>Plan a trip to compare routes</strong>
-              <span>Routes, checkpoints, risk and a 48-hour weather heatmap will appear here.</span>
-            </div>
-          )
+            truckText={showHeatmap ? truckText : null}
+            />
+            <Legend metric={metric} showHeatmap={showHeatmap && heatmap != null} />
+          </div>
         )}
       </main>
     </div>

@@ -25,6 +25,7 @@ A React + Django web app that helps a truck driver pick the safest of three rout
 - [Checkpoints and ETAs](#checkpoints-and-etas)
 - [Weather data](#weather-data)
 - [Corridor heatmap](#corridor-heatmap)
+- [Interface](#interface)
 - [Running locally](#running-locally)
 - [Tests and quality checks](#tests-and-quality-checks)
 - [API](#api)
@@ -141,7 +142,7 @@ Open-Meteo's free quota is counted **per IP address**. On shared hosting such as
 3. The browser makes those requests with **its own** quota and repeats the API call with the results attached.
 4. The server checks the units exactly as for its own responses, then runs the same sampling, risk rules and ranking.
 
-Browser-supplied weather is used **only for that request** and is never cached, so one visitor can never change another visitor's results. After a refusal, the server goes straight to the fallback for 10 minutes. Setting `OPEN_METEO_API_KEY` (a paid Open-Meteo plan) removes the need for the fallback.
+Browser-supplied weather is used **only for that request** and is never cached, so one visitor can never change another visitor's results. The browser keeps what it fetched for 30 minutes, so re-planning the same trip (for example with another load) needs no new weather requests. If Open-Meteo reports its per-minute limit, the browser waits 15 s and retries once. After a refusal, the server goes straight to the fallback for 10 minutes. Setting `OPEN_METEO_API_KEY` (a paid Open-Meteo plan) removes the need for the fallback.
 
 Code: [`backend/weather/open_meteo.py`](backend/weather/open_meteo.py), [`frontend/src/api/weather.ts`](frontend/src/api/weather.ts).
 
@@ -154,7 +155,15 @@ Code: [`backend/weather/open_meteo.py`](backend/weather/open_meteo.py), [`fronte
 - **Layers.** **Risk** uses the same colours as the checkpoints, and Low is left clear. **Wind, Rain and Snow** use a light-to-dark blue scale, with wind colour stops on the risk thresholds (25 / 35 / 45 / 55 mph).
 - **Cells, not a blur.** Each cell's colour maps exactly to the legend, and hovering a cell shows its value at that hour.
 - **Smooth scrubbing.** Geometry is uploaded once. Each slider step writes one number per cell into MapLibre's *feature-state*, so nothing is re-tiled or re-uploaded. Measured in the browser, a slider step takes **~17 ms median** (one frame at 60 fps). There is also a play button.
-- **Truck marker.** It shows where the selected route's truck is at the slider's time, so you can see the weather it will actually meet.
+- **Truck marker.** It shows where the selected route's truck is at the slider's time, so you can see the weather it will actually meet. The dock under the map says which mile it is at.
+
+## Interface
+
+- **Nothing covers the map.** The heatmap controls and the legend sit in a bar under the map instead of floating over the routes.
+- **Results first.** After planning, the form folds into a one-line trip card ("Edit trip" opens it again, with the values kept), so the recommendation and routes are visible without scrolling.
+- **Wind and risk along the route.** A chart in the sidebar plots sustained wind and gusts by mile against the 25 / 35 / 45 / 55 mph thresholds. A strip underneath shows each checkpoint's overall risk, including rain, snow and the load rules. Hovering it reads out any checkpoint, and clicking selects it in the table and on the map.
+- **Responsive clicks.** Route lines are uploaded to the map once per plan, and selecting a route only changes a layer filter. Same-level stretches of road are merged into one line. Table rows are memoised, and the 100-row table and chart render in a deferred React pass, so the clicked card and the map update immediately. In the browser, switching route or interval went from 90–135 ms long tasks to under 50 ms.
+- **Fast plans.** Route geometry is simplified once (with a linear pre-pass before Douglas–Peucker) and cached with the route, and distances along each route are measured once for all three intervals. A repeat Chicago → Denver plan takes about 0.24 s of server time, down from about 3 s.
 
 ---
 
@@ -221,7 +230,7 @@ Open http://localhost:8000. Run `npm run build` **before** starting Django: with
 # backend (142 tests): risk rules, sampling, ranking, TomTom/Open-Meteo parsing, API
 cd backend && pytest && ruff check . && ruff format --check .
 
-# frontend (18 tests): geometry slicing, truck position, heatmap paint, formatting, weather fallback
+# frontend (21 tests): geometry slicing, truck position, heatmap paint, formatting, weather fallback
 cd frontend && npm test && npm run typecheck && npm run lint && npm run build
 ```
 
@@ -268,7 +277,7 @@ frontend/src/
   api/               typed client + response types mirroring the backend
   lib/               geo (risk segments, truck position), heatmap, risk colours, formatting
   components/        TripForm, PlaceInput, MapView, RouteCards, CheckpointTable,
-                     ForecastControls, Legend, RiskBar
+                     ForecastControls, Legend, RiskBar, RiskProfile, TripSummary
 docs/LOOM_SCRIPT.md  walkthrough script
 ```
 

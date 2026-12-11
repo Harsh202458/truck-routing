@@ -17,7 +17,7 @@ import Map, {
 import type { FillLayerSpecification } from 'react-map-gl/maplibre'
 import type { Checkpoint, Heatmap, IntervalKey, RiskLevel, TripPlan } from '../api/types'
 import { formatDayTime, formatMiles } from '../lib/format'
-import { type LonLat, boundsOf, riskSegments, truckPositionAt } from '../lib/geo'
+import { type LonLat, type TruckPosition, boundsOf, riskSegments } from '../lib/geo'
 import { type CellFeatureCollection, type HeatMetric, METRICS, fillColorExpression, valuesAt } from '../lib/heatmap'
 import { RISK_COLORS, riskLabel } from '../lib/risk'
 
@@ -47,12 +47,16 @@ interface Props {
   metric: HeatMetric
   hour: number
   showHeatmap: boolean
+  truck: TruckPosition | null
 }
 
+// What the pointer is over. State changes only when this changes, not on every mouse move.
 type Hover =
-  | { kind: 'checkpoint'; lngLat: LonLat; cp: Checkpoint }
-  | { kind: 'cell'; lngLat: LonLat; value: number }
-  | { kind: 'route'; lngLat: LonLat; id: string }
+  | { kind: 'checkpoint'; key: string; index: number }
+  | { kind: 'cell'; key: string; id: number }
+  | { kind: 'route'; key: string; lngLat: LonLat; id: string }
+
+const EMPTY_FC = { type: 'FeatureCollection' as const, features: [] }
 
 function MapViewImpl({
   plan,
@@ -66,6 +70,7 @@ function MapViewImpl({
   metric,
   hour,
   showHeatmap,
+  truck,
 }: Props) {
   const mapRef = useRef<MapRef>(null)
   const [hover, setHover] = useState<Hover | null>(null)
@@ -78,7 +83,7 @@ function MapViewImpl({
   useEffect(() => {
     if (!plan || !loaded) return
     const b = boundsOf(plan.routes.map((r) => r.geometry))
-    if (b) mapRef.current?.fitBounds(b, { padding: { top: 60, bottom: 150, left: 60, right: 60 }, duration: 900 })
+    if (b) mapRef.current?.fitBounds(b, { padding: { top: 50, bottom: 50, left: 50, right: 70 }, duration: 900 })
   }, [plan, loaded])
 
   // Bring a checkpoint picked in the table into view.
@@ -88,17 +93,21 @@ function MapViewImpl({
     if (cp) mapRef.current?.easeTo({ center: [cp.lon, cp.lat], duration: 600 })
   }, [selectedCheckpoint, checkpoints])
 
+  // Route lines are uploaded once per plan; selecting a route only changes layer filters.
   const routesGeoJSON = useMemo(
     () => ({
       type: 'FeatureCollection' as const,
       features: (plan?.routes ?? []).map((r) => ({
         type: 'Feature' as const,
-        properties: { id: r.id, selected: r.id === selectedRouteId ? 1 : 0 },
+        properties: { id: r.id },
         geometry: { type: 'LineString' as const, coordinates: r.geometry },
       })),
     }),
-    [plan, selectedRouteId],
+    [plan],
   )
+  const selectedId = selectedRouteId ?? ''
+  const otherFilter = useMemo(() => ['!=', ['get', 'id'], selectedId] as never, [selectedId])
+  const selectedFilter = useMemo(() => ['==', ['get', 'id'], selectedId] as never, [selectedId])
 
   const segmentsGeoJSON = useMemo(() => {
     if (!selected) return null
@@ -118,11 +127,29 @@ function MapViewImpl({
       features: checkpoints.map((cp, i) => ({
         type: 'Feature' as const,
         id: i,
-        properties: { i, level: cp.level, selected: i === selectedCheckpoint ? 1 : 0 },
+        properties: { i, level: cp.level },
         geometry: { type: 'Point' as const, coordinates: [cp.lon, cp.lat] },
       })),
     }),
-    [checkpoints, selectedCheckpoint],
+    [checkpoints],
+  )
+  // The highlighted checkpoint is a one-point source, so picking one never re-uploads the rest.
+  const pinned = selectedCheckpoint != null ? checkpoints[selectedCheckpoint] : undefined
+  const pinnedGeoJSON = useMemo(
+    () =>
+      pinned
+        ? {
+            type: 'FeatureCollection' as const,
+            features: [
+              {
+                type: 'Feature' as const,
+                properties: { level: pinned.level },
+                geometry: { type: 'Point' as const, coordinates: [pinned.lon, pinned.lat] },
+              },
+            ],
+          }
+        : EMPTY_FC,
+    [pinned],
   )
 
   // Labels sit near 45% of each route so overlapping routes don't stack their badges.
@@ -136,11 +163,6 @@ function MapViewImpl({
   )
 
   const sliderTime = heatmap?.hours[hour]
-  const truck = useMemo(() => {
-    if (!selected || !sliderTime) return null
-    const cps10 = selected.intervals['10'].checkpoints
-    return truckPositionAt(selected.geometry, cps10, selected.distance_miles, new Date(sliderTime))
-  }, [selected, sliderTime])
 
   const heatColor = useMemo(() => fillColorExpression(metric) as unknown as FillColor, [metric])
   const heatVisible = showHeatmap && heatFeatures != null
@@ -165,23 +187,25 @@ function MapViewImpl({
     }
   }, [heatValues, heatFeatures, loaded])
 
-  const interactive = ['checkpoints', 'route-hit', ...(heatVisible ? ['heat-cells'] : [])]
+  const interactive = useMemo(
+    () => ['checkpoints', 'route-hit', ...(heatVisible ? ['heat-cells'] : [])],
+    [heatVisible],
+  )
 
   function onMove(e: MapLayerMouseEvent) {
     const f = e.features?.[0]
-    if (!f) {
-      setHover(null)
-      return
+    let next: Hover | null = null
+    if (f?.layer.id === 'checkpoints') {
+      const index = Number(f.properties?.i)
+      next = { kind: 'checkpoint', key: `c${index}`, index }
+    } else if (f?.layer.id === 'route-hit') {
+      const id = String(f.properties?.id)
+      next = { kind: 'route', key: `r${id}`, lngLat: [e.lngLat.lng, e.lngLat.lat], id }
+    } else if (f?.layer.id === 'heat-cells') {
+      const id = Number(f.id)
+      next = { kind: 'cell', key: `h${id}`, id }
     }
-    const lngLat: LonLat = [e.lngLat.lng, e.lngLat.lat]
-    if (f.layer.id === 'checkpoints') {
-      const cp = checkpoints[Number(f.properties?.i)]
-      setHover(cp ? { kind: 'checkpoint', lngLat, cp } : null)
-    } else if (f.layer.id === 'route-hit') {
-      setHover({ kind: 'route', lngLat, id: String(f.properties?.id) })
-    } else if (f.layer.id === 'heat-cells') {
-      setHover({ kind: 'cell', lngLat, value: heatValues?.[Number(f.id)] ?? 0 })
-    }
+    setHover((prev) => (prev?.key === next?.key ? prev : next))
   }
 
   function onClick(e: MapLayerMouseEvent) {
@@ -196,7 +220,8 @@ function MapViewImpl({
     }
   }
 
-  const pinned = selectedCheckpoint != null ? checkpoints[selectedCheckpoint] : undefined
+  const hoverCp = hover?.kind === 'checkpoint' ? checkpoints[hover.index] : undefined
+  const hoverCell = hover?.kind === 'cell' ? heatmap?.cells[hover.id] : undefined
 
   return (
     <Map
@@ -206,6 +231,7 @@ function MapViewImpl({
       interactiveLayerIds={interactive}
       onMouseMove={onMove}
       onMouseLeave={() => setHover(null)}
+      onMoveStart={() => setHover(null)}
       onClick={onClick}
       onLoad={() => setLoaded(true)}
       cursor={hover && hover.kind !== 'cell' ? 'pointer' : 'grab'}
@@ -244,14 +270,14 @@ function MapViewImpl({
           <Layer
             id="routes-other"
             type="line"
-            filter={['==', ['get', 'selected'], 0]}
+            filter={otherFilter}
             paint={{ 'line-color': '#7d8794', 'line-width': 3.5, 'line-opacity': 0.85 }}
             layout={{ 'line-cap': 'round', 'line-join': 'round' }}
           />
           <Layer
             id="route-selected-casing"
             type="line"
-            filter={['==', ['get', 'selected'], 1]}
+            filter={selectedFilter}
             paint={{ 'line-color': '#1d3557', 'line-width': 9 }}
             layout={{ 'line-cap': 'round', 'line-join': 'round' }}
           />
@@ -275,10 +301,25 @@ function MapViewImpl({
             id="checkpoints"
             type="circle"
             paint={{
-              'circle-radius': ['case', ['==', ['get', 'selected'], 1], 8, 5.5],
+              'circle-radius': 5.5,
               'circle-color': riskColorExpr,
               'circle-stroke-color': '#ffffff',
               'circle-stroke-width': 2,
+            }}
+          />
+        </Source>
+      )}
+
+      {plan && (
+        <Source id="checkpoint-pinned" type="geojson" data={pinnedGeoJSON}>
+          <Layer
+            id="checkpoint-pinned"
+            type="circle"
+            paint={{
+              'circle-radius': 9,
+              'circle-color': riskColorExpr,
+              'circle-stroke-color': '#191919',
+              'circle-stroke-width': 2.5,
             }}
           />
         </Source>
@@ -315,17 +356,16 @@ function MapViewImpl({
         </>
       )}
 
-      {truck && heatVisible && sliderTime && (
-        <Marker longitude={truck.position[0]} latitude={truck.position[1]} anchor="bottom">
-          <div className="truck-marker">
-            <span>
-              {truck.status === 'before'
-                ? 'Not departed'
-                : truck.status === 'arrived'
-                  ? 'Arrived'
-                  : `Truck · mile ${Math.round(truck.mile)}`}
-            </span>
-          </div>
+      {truck?.status === 'driving' && heatVisible && (
+        <Marker longitude={truck.position[0]} latitude={truck.position[1]} anchor="center">
+          <span className="truck-marker" title="Truck position at the forecast hour" aria-label="Truck position">
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M3 6h11v9H3zM14 9h4l3 3.5V15h-7zM6.5 19a1.8 1.8 0 1 1 0-3.6 1.8 1.8 0 0 1 0 3.6zm11 0a1.8 1.8 0 1 1 0-3.6 1.8 1.8 0 0 1 0 3.6z"
+              />
+            </svg>
+          </span>
         </Marker>
       )}
 
@@ -343,7 +383,21 @@ function MapViewImpl({
         </Popup>
       )}
 
-      {hover && !(hover.kind === 'checkpoint' && pinned === hover.cp) && (
+      {hoverCp && hoverCp !== pinned && (
+        <Popup
+          longitude={hoverCp.lon}
+          latitude={hoverCp.lat}
+          anchor="bottom"
+          offset={10}
+          closeButton={false}
+          closeOnClick={false}
+          className="hover-popup"
+          maxWidth="260px"
+        >
+          <CheckpointDetails cp={hoverCp} compact />
+        </Popup>
+      )}
+      {hover?.kind === 'route' && (
         <Popup
           longitude={hover.lngLat[0]}
           latitude={hover.lngLat[1]}
@@ -352,17 +406,25 @@ function MapViewImpl({
           closeButton={false}
           closeOnClick={false}
           className="hover-popup"
-          maxWidth="260px"
         >
-          {hover.kind === 'checkpoint' && <CheckpointDetails cp={hover.cp} compact />}
-          {hover.kind === 'route' && <span>Route {hover.id} — click to select</span>}
-          {hover.kind === 'cell' && sliderTime && (
-            <span>
-              {METRICS[metric].label}: <strong>{METRICS[metric].format(hover.value)}</strong>
-              <br />
-              <span className="muted">{formatDayTime(sliderTime)}</span>
-            </span>
-          )}
+          <span>Route {hover.id} — click to select</span>
+        </Popup>
+      )}
+      {hover?.kind === 'cell' && hoverCell && sliderTime && (
+        <Popup
+          longitude={hoverCell[0]}
+          latitude={hoverCell[1]}
+          anchor="bottom"
+          offset={4}
+          closeButton={false}
+          closeOnClick={false}
+          className="hover-popup"
+        >
+          <span>
+            {METRICS[metric].label}: <strong>{METRICS[metric].format(heatValues?.[hover.id] ?? 0)}</strong>
+            <br />
+            <span className="muted">{formatDayTime(sliderTime)}</span>
+          </span>
         </Popup>
       )}
     </Map>

@@ -28,7 +28,7 @@ from common.errors import TripError, UpstreamError
 from common.http import get_json
 from risk.sampling import LatLon, haversine_m
 
-from .geometry import offset_midpoint, overlap_fraction
+from .geometry import offset_midpoint, overlap_fraction, simplify
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +60,14 @@ class RouteOption:
     source: str = "tomtom"  # "tomtom" or "detour"
     via: LatLon | None = None
     notes: list[str] = field(default_factory=list)
+    # Simplified copy for drawing (filled in once per cached route; see ``display_points``).
+    simplified: list[LatLon] | None = None
+
+    def display_points(self) -> list[LatLon]:
+        """Geometry simplified to ~40 m for the map, computed once and kept with the route."""
+        if self.simplified is None:
+            self.simplified = simplify(self.points)
+        return self.simplified
 
 
 def _api_key() -> str:
@@ -177,6 +185,8 @@ def route_options(
         chosen.extend(_detours(origin, destination, departure, load_lbs, chosen))
 
     chosen.sort(key=lambda r: r.duration_s)
+    for route in chosen:
+        route.display_points()  # simplify before caching, so repeat plans reuse it
     cache.set(cache_key, chosen, ROUTE_CACHE_S)
     return chosen
 
