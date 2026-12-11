@@ -129,11 +129,13 @@ def _calculate(
         "routeType": "fastest",
         "traffic": "true",
         "departAt": _depart_param(departure),
-        "maxAlternatives": alternatives,
-        "alternativeType": "anyRoute",
         "instructionsType": "coded",
         "routeRepresentation": "polyline",
     }
+    if alternatives > 0:
+        # TomTom rejects alternativeType unless maxAlternatives > 0 (as on detour requests).
+        params["maxAlternatives"] = alternatives
+        params["alternativeType"] = "anyRoute"
     url = ROUTING_URL.format(locations=":".join(_fmt(p) for p in locations))
     body = get_json(url, params, service=SERVICE, passthrough_statuses=frozenset({400, 404}))
     if "__status__" in body:

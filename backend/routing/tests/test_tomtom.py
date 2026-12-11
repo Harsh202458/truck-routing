@@ -73,6 +73,24 @@ def test_calculate_error_mapping(monkeypatch, settings, body, exc):
         tomtom._calculate([ORIGIN, DEST], datetime.now(UTC), 20_000, 2)
 
 
+@pytest.mark.parametrize("alternatives", [0, 2])
+def test_alternative_params_only_sent_when_requested(monkeypatch, settings, alternatives):
+    """TomTom answers 400 to alternativeType with maxAlternatives=0 (the detour requests)."""
+    settings.TOMTOM_API_KEY = "k"
+    seen = {}
+
+    def fake(url, params, **kw):
+        seen.update(params)
+        return {"routes": [raw_route(straight(-100.0))]}
+
+    monkeypatch.setattr(tomtom, "get_json", fake)
+    tomtom._calculate([ORIGIN, DEST], datetime.now(UTC), 20_000, alternatives)
+    if alternatives:
+        assert seen["maxAlternatives"] == 2 and seen["alternativeType"] == "anyRoute"
+    else:
+        assert "maxAlternatives" not in seen and "alternativeType" not in seen
+
+
 def test_missing_api_key(settings):
     settings.TOMTOM_API_KEY = ""
     with pytest.raises(UpstreamError, match="not configured"):
