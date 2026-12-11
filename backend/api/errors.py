@@ -9,11 +9,23 @@ from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler
 
 from common.errors import TripError, UpstreamError
+from weather.open_meteo import WeatherNeeded
 
 logger = logging.getLogger(__name__)
 
 
 def exception_handler(exc, context):
+    if isinstance(exc, WeatherNeeded):
+        # Not an error: 202 = accepted, but the browser must fetch these forecasts and repeat the
+        # request. A 2xx also keeps the browser console free of red network errors.
+        return Response(
+            {
+                "error": "Weather data is needed from the browser.",
+                "code": "weather_needed",
+                "weather_request": exc.as_request(),
+            },
+            status=202,
+        )
     if isinstance(exc, UpstreamError):
         logger.warning("Upstream %s failure: %s", exc.service, exc)
         return Response({"error": str(exc), "service": exc.service}, status=exc.status_code)

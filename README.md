@@ -47,7 +47,7 @@ flowchart LR
 
 1. **Routes.** TomTom's Routing API is called with `travelMode=truck`, the gross vehicle weight and the departure time, and is asked for 2 alternatives. If it returns fewer than 3 distinct routes, extra candidates are planned through via-points placed beside the trip's midpoint. A candidate is kept only if it shares less than 85% of its road with every route already chosen and takes no more than 1.6× the fastest time.
 2. **Checkpoints.** Each route is sampled at 10, 25 and 50 miles in one request, so switching the interval in the UI is instant. Every checkpoint gets an ETA.
-3. **Weather.** All checkpoint positions are fetched from Open-Meteo in batched requests, and each checkpoint is read **at its own ETA**.
+3. **Weather.** All checkpoint positions are fetched from Open-Meteo in batched requests, and each checkpoint is read **at its own ETA**. If the server's free quota is used up, the browser fetches the same forecasts instead (see [Browser fallback](#browser-fallback-for-the-weather-quota)).
 4. **Risk.** Each checkpoint is classified with the rules below, and each route gets risk miles by level and a mile-weighted average risk.
 5. **Recommendation.** Routes are ranked with the required order, and the reason is explained in plain words.
 6. **Heatmap.** A second request builds a grid covering every route with 49 hourly frames. The frontend loads it once, and moving the slider never refetches.
@@ -132,7 +132,18 @@ Reading a value at a checkpoint's ETA:
 
 Responses are cached for 30 minutes per (cell, day), and TomTom routes for 10 minutes, so repeat plans are fast.
 
-Code: [`backend/weather/open_meteo.py`](backend/weather/open_meteo.py).
+### Browser fallback for the weather quota
+
+Open-Meteo's free quota is counted **per IP address**. On shared hosting such as Render's free plan, many apps share the same outbound IPs, so the server's daily quota can be used up by others. The app handles this without giving up any server-side logic:
+
+1. The frontend sends `X-Client-Weather: 1`, meaning "I can fetch weather myself".
+2. If Open-Meteo refuses the server, the API answers **202** with `code: "weather_needed"` and the exact Open-Meteo requests to make (cells, date range, units). These are at most 3 requests of 100 locations each.
+3. The browser makes those requests with **its own** quota and repeats the API call with the results attached.
+4. The server checks the units exactly as for its own responses, then runs the same sampling, risk rules and ranking.
+
+Browser-supplied weather is used **only for that request** and is never cached, so one visitor can never change another visitor's results. After a refusal, the server goes straight to the fallback for 10 minutes. Setting `OPEN_METEO_API_KEY` (a paid Open-Meteo plan) removes the need for the fallback.
+
+Code: [`backend/weather/open_meteo.py`](backend/weather/open_meteo.py), [`frontend/src/api/weather.ts`](frontend/src/api/weather.ts).
 
 ---
 
@@ -163,6 +174,7 @@ Then edit `.env`:
 |---|---|
 | `TOMTOM_API_KEY` | TomTom key (server-side only; never sent to the browser) |
 | `OPEN_METEO_API_KEY` | *Optional.* Open-Meteo customer key. Without it the free API is used, whose quota is counted per server IP address |
+| `WEATHER_SERVER_FETCH` | *Optional.* `0` makes the browser fetch all weather (used to test the fallback locally). Default `1` |
 | `DJANGO_SECRET_KEY` | Any long random string |
 | `DJANGO_DEBUG` | `1` for local development, `0` in production |
 | `DJANGO_ALLOWED_HOSTS` | Comma-separated host names (Render's host name is added automatically) |
@@ -206,10 +218,10 @@ Open http://localhost:8000. Run `npm run build` **before** starting Django: with
 ## Tests and quality checks
 
 ```bash
-# backend (123 tests): risk rules, sampling, ranking, TomTom/Open-Meteo parsing, API
+# backend (142 tests): risk rules, sampling, ranking, TomTom/Open-Meteo parsing, API
 cd backend && pytest && ruff check . && ruff format --check .
 
-# frontend (15 tests): geometry slicing, truck position, heatmap paint, formatting
+# frontend (18 tests): geometry slicing, truck position, heatmap paint, formatting, weather fallback
 cd frontend && npm test && npm run typecheck && npm run lint && npm run build
 ```
 
@@ -223,6 +235,8 @@ The backend tests never call the real APIs: TomTom and Open-Meteo are replaced w
 |---|---|---|---|
 | `POST` | `/api/trip-plan` | `{origin, destination, departure, load_lbs}`. A place is `{label}` (geocoded on the server) or `{label, lat, lon}` (from autocomplete). | Routes with geometry, checkpoints and summaries for 10/25/50 mi, plus a recommendation per interval |
 | `POST` | `/api/heatmap` | `{routes: [[[lon, lat], …], …], departure, load_lbs}` | Corridor cells and 49 hourly frames of risk / wind / rain / snow |
+
+Both `POST` endpoints accept an optional `weather` field holding browser-fetched forecasts (see [Browser fallback](#browser-fallback-for-the-weather-quota)). They may answer `202` with `code: "weather_needed"`.
 | `GET` | `/api/geocode?q=` | text, 2+ characters | Up to 6 US/Canada places |
 | `GET` | `/api/health` | — | `{"status": "ok"}` |
 
@@ -263,7 +277,7 @@ docs/LOOM_SCRIPT.md  walkthrough script
 ## Assumptions and limitations
 
 - **Gross weight for routing.** TomTom needs the gross vehicle weight, so the request adds an assumed 35,000 lb tractor-trailer tare to the entered load. The risk rules use the entered **load**, as the brief specifies.
-- **Shared-IP weather quota.** Open-Meteo's free tier limits requests per IP address. On shared hosting such as Render's free plan, other apps on the same outbound IPs can use up that quota, and the app then answers with a clear "Open-Meteo quota reached" message. Setting `OPEN_METEO_API_KEY` moves the quota to the key.
+- **Shared-IP weather quota.** On shared hosting the server's free Open-Meteo quota can run out. The browser then fetches the forecasts instead (one extra round trip, about 1 s). Visitors who are themselves rate-limited by Open-Meteo get a clear "weather service is busy" message.
 - **Forecast resolution.** Long trips use a coarser weather grid (see [Weather data](#weather-data)) to stay inside Open-Meteo's free quota. A paid Open-Meteo key would allow 0.1° everywhere.
 - **Cold-start time.** A first plan for a long trip takes about 6–8 s, mostly TomTom calculating truck alternatives over 1,000+ miles. Repeats are cached for 10 minutes.
 - **Short trips.** These may have fewer than 3 genuinely different routes. The app then shows what exists and says so instead of inventing near-duplicates.

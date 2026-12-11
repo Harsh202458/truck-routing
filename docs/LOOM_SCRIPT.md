@@ -117,7 +117,7 @@ Times are cumulative. Each block has **what to show** and **what to say**. The w
    > "All rule logic is in one small module of pure functions with no network calls. The brief's table overlaps at its edges, so I chose half-open bands where a value exactly on the line goes to the higher, safer level, except where the table itself says 'greater than'. That's written in the README."
 
 2. **`backend/risk/tests/test_classify.py`** (about 20 s): scroll the parametrized boundary cases, then run `pytest -q` in the terminal and show it passing.
-   > "Every boundary is pinned by a test: 24.99 and 25 miles an hour, exactly 30,000 and 30,001 pounds, and so on. There are 123 backend tests, and none of them call the real APIs."
+   > "Every boundary is pinned by a test: 24.99 and 25 miles an hour, exactly 30,000 and 30,001 pounds, and so on. There are 142 backend tests, and none of them call the real APIs."
 
 3. **`backend/risk/recommend.py`** (about 20 s): show `rank_key` and `_explain`.
    > "The ranking is a single sort key in the brief's order. Miles are rounded to a tenth before comparing, so floating-point noise can never pick the winner."

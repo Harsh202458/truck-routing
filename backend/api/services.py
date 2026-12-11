@@ -14,7 +14,7 @@ from risk.sampling import METERS_PER_MILE, Checkpoint, LatLon, haversine_m, samp
 from routing.geometry import simplify
 from routing.tomtom import Place, RouteOption, geocode, route_options
 from weather.corridor import corridor_cells
-from weather.open_meteo import Forecast, fetch_forecast
+from weather.open_meteo import Forecast, Supplied, fetch_forecast
 
 INTERVALS_MILES = (10, 25, 50)
 DEFAULT_INTERVAL = 10
@@ -28,6 +28,9 @@ class TripRequest:
     destination: Place
     departure: datetime
     load_lbs: float
+    # Browser fallback for weather (see weather.open_meteo): data it fetched, and whether it can.
+    weather: Supplied | None = None
+    browser_can_fetch: bool = False
 
 
 def resolve_place(label: str, lat: float | None, lon: float | None) -> Place:
@@ -67,7 +70,11 @@ def plan_trip(req: TripRequest) -> dict:
     }
     latest_arrival = req.departure + timedelta(seconds=max(r.duration_s for r in routes))
     forecast = fetch_forecast(
-        ((c.lat, c.lon) for cps in checkpoints.values() for c in cps), req.departure, latest_arrival
+        ((c.lat, c.lon) for cps in checkpoints.values() for c in cps),
+        req.departure,
+        latest_arrival,
+        supplied=req.weather,
+        browser_can_fetch=req.browser_can_fetch,
     )
 
     ids = list(string.ascii_uppercase[: len(routes)])
@@ -181,7 +188,14 @@ def _route_json(rid: str, r: RouteOption, departure: datetime, by_interval: dict
 HEATMAP_HOURS = 48
 
 
-def build_heatmap(routes: list[list[LatLon]], departure: datetime, load_lbs: float) -> dict:
+def build_heatmap(
+    routes: list[list[LatLon]],
+    departure: datetime,
+    load_lbs: float,
+    *,
+    weather: Supplied | None = None,
+    browser_can_fetch: bool = False,
+) -> dict:
     """Corridor grid x 49 frames: departure +0 h ... +48 h.
 
     Frames are anchored at the exact departure time (not the whole UTC hour, which in
@@ -192,7 +206,14 @@ def build_heatmap(routes: list[list[LatLon]], departure: datetime, load_lbs: flo
     grid, cells = corridor_cells(routes)
     start = departure.astimezone(UTC).replace(second=0, microsecond=0)
     hours = [start + timedelta(hours=h) for h in range(HEATMAP_HOURS + 1)]
-    forecast = fetch_forecast(cells, hours[0], hours[-1], budget=max(len(cells), 1))
+    forecast = fetch_forecast(
+        cells,
+        hours[0],
+        hours[-1],
+        budget=max(len(cells), 1),
+        supplied=weather,
+        browser_can_fetch=browser_can_fetch,
+    )
 
     risk, wind, rain, snow = [], [], [], []
     for hour in hours:

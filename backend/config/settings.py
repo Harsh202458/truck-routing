@@ -37,6 +37,8 @@ if render_host:
 TOMTOM_API_KEY = os.environ.get("TOMTOM_API_KEY", "")
 # Optional: Open-Meteo customer key. Without it the free API is used (quota per server IP).
 OPEN_METEO_API_KEY = os.environ.get("OPEN_METEO_API_KEY", "")
+# Set to 0 to always let the browser fetch weather (skips the server attempt; handy for testing).
+WEATHER_SERVER_FETCH = env_bool("WEATHER_SERVER_FETCH", default=True)
 
 INSTALLED_APPS = [
     "django.contrib.contenttypes",

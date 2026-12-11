@@ -220,3 +220,65 @@ def test_spa_missing_build(client, settings, tmp_path):
 
 def test_unknown_api_path_is_404(client):
     assert client.get("/api/nope").status_code == 404
+
+
+def test_weather_needed_round_trip(client, monkeypatch, fakes):
+    """Server refused by Open-Meteo -> 202 with the requests to make -> retry with data -> plan."""
+    from weather import open_meteo as om
+
+    seen = []
+
+    def fake_fetch(points, start, end, budget=om.CELL_BUDGET, *, supplied=None, browser_can_fetch=False):
+        seen.append((supplied, browser_can_fetch))
+        if not supplied:
+            raise om.WeatherNeeded([([(30.0, -97.0)], (DEP.date(),))])
+        return FakeForecast()
+
+    monkeypatch.setattr(services, "fetch_forecast", fake_fetch)
+    r = client.post("/api/trip-plan", body(), format="json", HTTP_X_CLIENT_WEATHER="1")
+    assert r.status_code == 202
+    j = r.json()
+    assert j["code"] == "weather_needed"
+    assert j["weather_request"]["chunks"][0]["latitude"] == "30.0000"
+
+    loc = {
+        "units": {"wind_speed_10m": "mp/h", "wind_gusts_10m": "mp/h", "rain": "inch", "snowfall": "inch"},
+        "start": "2030-01-01T00:00",
+        "values": {"wind_speed_10m": [5], "wind_gusts_10m": [9], "rain": [0], "snowfall": [0]},
+    }
+    weather = [{"latitude": "30.0000", "longitude": "-97.0000", "locations": [loc]}]
+    r = client.post("/api/trip-plan", body(weather=weather), format="json", HTTP_X_CLIENT_WEATHER="1")
+    assert r.status_code == 200, r.json()
+    assert seen[0] == (None, True)
+    assert seen[1][1] is True and (30.0, -97.0) in seen[1][0]
+
+
+def test_malformed_weather_is_a_400(client, fakes):
+    r = client.post("/api/trip-plan", body(weather=[{"latitude": "1"}]), format="json")
+    assert r.status_code == 400
+    assert r.json()["error"].startswith("Weather:")
+
+
+def test_realistic_amount_of_supplied_weather_is_accepted(client, monkeypatch, fakes):
+    """A long trip sends ~250 cells in 3 chunks: limits must count chunks, not parsed cells."""
+    seen = {}
+
+    def fake_fetch(*a, supplied=None, **k):
+        seen["cells"] = len(supplied or {})
+        return FakeForecast()
+
+    monkeypatch.setattr(services, "fetch_forecast", fake_fetch)
+    loc = {
+        "units": {"wind_speed_10m": "mp/h", "wind_gusts_10m": "mp/h", "rain": "inch", "snowfall": "inch"},
+        "start": "2030-01-01T00:00",
+        "values": {v: [1.0] * 48 for v in ("wind_speed_10m", "wind_gusts_10m", "rain", "snowfall")},
+    }
+    chunks = []
+    for c in range(3):
+        lats = [f"{30 + (c * 100 + i) * 0.1:.4f}" for i in range(84)]
+        chunks.append(
+            {"latitude": ",".join(lats), "longitude": ",".join(["-97.0000"] * 84), "locations": [loc] * 84}
+        )
+    r = client.post("/api/trip-plan", body(weather=chunks), format="json", HTTP_X_CLIENT_WEATHER="1")
+    assert r.status_code == 200, r.json()
+    assert seen["cells"] == 252

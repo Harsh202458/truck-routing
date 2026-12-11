@@ -125,3 +125,127 @@ def test_uses_customer_endpoint_when_api_key_set(monkeypatch, settings):
     settings.OPEN_METEO_API_KEY = ""
     om._fetch_chunk([(40.0, -100.0)], [T0.date()])
     assert seen["url"] == om.URL and "apikey" not in seen["params"]
+
+
+# --- browser fallback ------------------------------------------------------------------------
+
+
+def _compact(payload):
+    """What the frontend sends for one Open-Meteo location."""
+    h = payload["hourly"]
+    return {
+        "units": payload["hourly_units"],
+        "start": h["time"][0],
+        "values": {v: h[v] for v in om.VARIABLES},
+    }
+
+
+POINTS = [(40.0, -100.0), (40.02, -100.01)]  # one 0.1° cell
+
+
+def _rate_limited(*a, **k):
+    raise om.UpstreamRateLimited(
+        "Open-Meteo quota reached: Daily API request limit exceeded.", service="Open-Meteo"
+    )
+
+
+def test_rate_limited_server_asks_browser_for_exact_requests(monkeypatch):
+    calls = []
+    monkeypatch.setattr(om, "_fetch_chunk", lambda *a: (calls.append(a), _rate_limited())[1])
+    with pytest.raises(om.WeatherNeeded) as info:
+        om.fetch_forecast(POINTS, T0, T0 + timedelta(hours=5), browser_can_fetch=True)
+    req = info.value.as_request()
+    assert req["url"] == om.URL and req["params"]["wind_speed_unit"] == "mph"
+    assert req["chunks"] == [
+        {
+            "latitude": "40.0000",
+            "longitude": "-100.0000",
+            "start_date": "2030-01-01",
+            "end_date": "2030-01-01",
+        }
+    ]
+    # The server stops trying for a while: the next request goes straight to the browser.
+    with pytest.raises(om.WeatherNeeded):
+        om.fetch_forecast(POINTS, T0, T0 + timedelta(hours=5), browser_can_fetch=True)
+    assert len(calls) == 1
+
+
+def test_without_browser_support_the_rate_limit_is_reported(monkeypatch):
+    monkeypatch.setattr(om, "_fetch_chunk", _rate_limited)
+    with pytest.raises(om.UpstreamRateLimited):
+        om.fetch_forecast(POINTS, T0, T0 + timedelta(hours=5))
+
+
+def test_browser_supplied_weather_is_used_and_never_cached(monkeypatch):
+    server_calls = []
+    monkeypatch.setattr(om, "_fetch_chunk", lambda *a: (server_calls.append(a), _rate_limited())[1])
+    chunk = {
+        "latitude": "40.0000",
+        "longitude": "-100.0000",
+        "locations": [_compact(location_payload(wind=[47.0] * 48))],
+    }
+    supplied = om.parse_supplied([chunk])
+    fc = om.fetch_forecast(POINTS, T0, T0 + timedelta(hours=5), supplied=supplied, browser_can_fetch=True)
+    assert fc.at(POINTS[0], T0 + timedelta(minutes=30)).wind_mph == pytest.approx(47.0)
+    assert server_calls == []  # the supplied data covered everything
+    # Supplied data stays with its request: the next caller is not served from it.
+    with pytest.raises(om.WeatherNeeded):
+        om.fetch_forecast(POINTS, T0, T0 + timedelta(hours=5), browser_can_fetch=True)
+    assert len(server_calls) == 1
+
+
+def test_supplied_data_goes_through_the_same_unit_checks():
+    metric = location_payload(
+        wind=[100.0] * 48,
+        units={"wind_speed_10m": "km/h", "wind_gusts_10m": "km/h", "rain": "mm", "snowfall": "cm"},
+    )
+    supplied = om.parse_supplied([{"latitude": "40", "longitude": "-100", "locations": [_compact(metric)]}])
+    first_hour = supplied[(40.0, -100.0)][T0.date()][T0]
+    assert first_hour[0] == pytest.approx(62.1371)
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [{"latitude": "40,41", "longitude": "-100", "locations": [{}]}],  # mismatched lengths
+        [{"latitude": "40", "longitude": "-100", "locations": [{"units": {}, "start": "x", "values": {}}]}],
+        [
+            {
+                "latitude": "40",
+                "longitude": "-100",
+                "locations": [
+                    _compact(
+                        location_payload(
+                            units={
+                                "wind_speed_10m": "furlongs",
+                                "wind_gusts_10m": "mph",
+                                "rain": "inch",
+                                "snowfall": "inch",
+                            }
+                        )
+                    )
+                ],
+            }
+        ],
+        [{"longitude": "-100", "locations": []}],
+        [{"latitude": "40", "longitude": "-100", "locations": []}] * (om.MAX_SUPPLIED_CHUNKS + 1),
+    ],
+)
+def test_malformed_supplied_weather_is_rejected(chunks):
+    with pytest.raises(ValueError):
+        om.parse_supplied(chunks)
+
+
+def test_browser_requests_are_merged_into_few_chunks(monkeypatch):
+    """A partly filled cache must not explode into one tiny request per (cells, days) group."""
+    monkeypatch.setattr(om, "_fetch_chunk", _rate_limited)
+    points = [(40.0 + i * 0.1, -100.0) for i in range(150)]
+    grid_cells = sorted({om.cell_of(p, 0.1) for p in points})
+    for i, cell in enumerate(grid_cells):  # every other cell already has day 1 cached
+        if i % 2:
+            om.cache.set(om._cache_key(cell, T0.date()), {T0: (1.0, 1.0, 0.0, 0.0)}, 60)
+    with pytest.raises(om.WeatherNeeded) as info:
+        om.fetch_forecast(points, T0, T0 + timedelta(hours=30), browser_can_fetch=True)
+    chunks = info.value.as_request()["chunks"]
+    assert len(chunks) == 2  # 150 cells -> 100 + 50
+    assert {(c["start_date"], c["end_date"]) for c in chunks} == {("2030-01-01", "2030-01-02")}

@@ -48,6 +48,8 @@ def trip_plan(request: Request) -> Response:
         destination=_place(data["destination"]),
         departure=data["departure"],
         load_lbs=data["load_lbs"],
+        weather=data.get("weather"),
+        browser_can_fetch=_browser_can_fetch(request),
     )
     return Response(plan_trip(trip))
 
@@ -58,7 +60,20 @@ def heatmap(request: Request) -> Response:
     body = HeatmapSerializer(data=request.data)
     body.is_valid(raise_exception=True)
     data = body.validated_data
-    return Response(build_heatmap(data["routes"], data["departure"], data["load_lbs"]))
+    return Response(
+        build_heatmap(
+            data["routes"],
+            data["departure"],
+            data["load_lbs"],
+            weather=data.get("weather"),
+            browser_can_fetch=_browser_can_fetch(request),
+        )
+    )
+
+
+def _browser_can_fetch(request: Request) -> bool:
+    """Our frontend sends this header: it can fetch weather itself if the server is refused."""
+    return request.headers.get("X-Client-Weather") == "1"
 
 
 def _place(data: dict):

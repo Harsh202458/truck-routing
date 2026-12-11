@@ -110,4 +110,28 @@ export interface ApiErrorBody {
   error?: string
   service?: string
   fields?: unknown
+  /** "weather_needed": fetch ``weather_request`` from Open-Meteo in the browser and retry. */
+  code?: string
+  weather_request?: WeatherRequest
+}
+
+/** Open-Meteo requests the server could not make itself (its IP quota ran out). */
+export interface WeatherRequest {
+  url: string
+  params: Record<string, string>
+  chunks: { latitude: string; longitude: string; start_date: string; end_date: string }[]
+}
+
+/** One Open-Meteo location, trimmed to what the server parses. */
+export interface CompactLocation {
+  units: Record<string, string>
+  start: string
+  values: Record<string, (number | null)[]>
+}
+
+/** Browser-fetched weather attached to the retried request. */
+export interface SuppliedWeatherChunk {
+  latitude: string
+  longitude: string
+  locations: CompactLocation[]
 }
